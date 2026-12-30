@@ -1,198 +1,118 @@
-# iceberg-registry — specification
+# Specification
 
-A public registry of anonymous-read Apache Iceberg lakes: discovery,
-measured conformance, and query construction. Born from
-[bioc-on-ice#59](https://github.com/seandavi/bioc-on-ice/issues/59); the design
-decisions recorded there are inputs here.
+What this repository must do. Terms are defined in [CONTEXT.md](CONTEXT.md), and the
+reasoning is in [ADR-0001](docs/adr/0001-federate-metadata-not-storage.md).
 
-**Destination (done means demonstrated, not designed):** a stranger finds a
-lake they did not know existed, sees honestly what is in it, and gets a
-working, dialect-correct query against it — including cross-lake joins —
-without reading any lake's private documentation.
+**Done means:** someone who has read no product's documentation can find the products that
+hold an identifier, join two of them with one short query, and repeat that query a year
+later.
 
 ## 1. Principles
 
-1. **Federation is data and governance, not software.** The federated query
-   engine is the client (DuckDB, PyIceberg, Spark). The registry lists lakes;
-   it never proxies bytes, never plans queries server-side, never holds data.
-2. **Conformance is a measurement, not a gate.** The swamp problem is not bad
-   data being present — it is users unable to tell what they are looking at.
-   Admission requirements are minimal and mechanical; everything else is
-   *measured and published*. Data is valuable even when imperfect;
-   discoverability is the product.
-3. **Deterministic facts, agentic narrative.** Anything that becomes a number,
-   list, or diff is produced by a deterministic crawler — reproducible, cheap,
-   model-free, so a change in a report always means the *lake* changed. Agents
-   sit strictly downstream: summaries, join suggestions, anomaly triage.
-4. **Static-first infrastructure.** Every artifact is a file in this repo or
-   generated from one. Serving layers (site, API, MCP) are projections of
-   those files, stateless wherever possible. No databases to lose.
+1. **No data here.** The catalog describes files that products host. The user's client
+   reads them.
+2. **Facts are measured.** Counts, columns and prefixes come from published metadata by a
+   repeatable script. Any text an agent writes is kept apart from them.
+3. **Gaps are shown, not hidden.** A product that falls short is listed with its gaps.
+4. **Static files only.** A site, API or MCP server may read these files, but none is
+   needed to use them.
 
-## 2. Registry entries
+## 2. The product contract
 
-One YAML file per lake: `registry/<name>.yaml`. Listing yourself is a pull
-request touching exactly your file.
+A product publishes, for each release:
 
-```yaml
-name: bioc-on-ice
-endpoint: https://icegate-bioconice.seandavi.workers.dev   # Iceberg REST base
-warehouse: bioconice
-access: anonymous-read          # anonymous-read | keyed (keyed entries are listed, flagged)
-cors: true                      # browser/DuckDB-WASM reachable
-license: CC0-1.0                # SPDX id, or `see-tables:` pointer for per-table licensing
-citation: https://doi.org/...   # or citation file URL
-contact: seandavi               # GitHub handle or email; used for conformance failures
-operator: Sean Davis
-homepage: https://github.com/seandavi/bioc-on-ice
-keys:                           # identifier namespaces the lake speaks (declared;
-  - ncbigene                    #   the crawler verifies and extends this list)
-  - ensembl
-  - ncbitaxon
-  - go
-versioning: release-in-rows     # release-in-rows | snapshot-only | mutable
+| Requirement | Why |
+|---|---|
+| Croissant 1.1 at a stable URL | One format for every product |
+| A licence, or a statement that none was found | Users cannot see this from the data |
+| sha256 for every file | Editions pin files by hash |
+| A Bioregistry prefix on every identifier column | Makes joins findable |
+| A permanent copy with a version tag | Editions must outlive short-term storage |
+
+Prefixes are written the way `cdsci-publish` writes them, as an extra `dataType`:
+
+```json
+"dataType": ["sc:Integer", "bioregistry:ncbitaxon"]
 ```
 
-`keys` and `versioning` are the two fields that make cross-lake *meaning*
-possible: joins need shared identifier namespaces, and users need to know what
-a join means temporally. `versioning` is declared per entry because it is not
-generally inferable; the crawler heuristically checks it (presence of
-validity-interval columns) and flags disagreement.
+Identifiers with no Bioregistry prefix are described in the column's text and listed as a
+gap. Every crosswalk has a justification column.
 
-## 3. Conformance
+### Where the products stand (2026-12-30, read from their repositories)
 
-### 3.1 The admission floor — mechanical, pass/fail, tiny
+| Product | Croissant | Prefixes | To do |
+|---|---|---|---|
+| biocOnIce | 1.1 | yes | none known |
+| OmicIDX | 1.1 | no | declare prefixes |
+| Cancer Basemap | not found | no | move to a `cdsci-publish` with Croissant; declare prefixes |
+| HTAN | not found | no | publish Croissant; its `manifest.json` says version 1 but differs from the `cdsci-publish` version 1 |
+| CDA | 1.0 | no | move to 1.1; declare prefixes; source metadata has no explicit licence |
 
-Run by CI against the live endpoint on the admission PR:
+## 3. Catalog entries
 
-1. Anonymous `GET /v1/config?warehouse=…` returns 200 (or, for `access: keyed`,
-   the entry documents how access is granted).
-2. At least one table loads and a stock client reads actual data with vended
-   credentials.
-3. `license` present and machine-readable. The one non-negotiable beyond
-   "it works": unlicensed data is undistributable regardless of quality, and
-   it is the only defect a user cannot discover by looking.
-4. `contact` present.
+One file per product, `catalog/<name>.yaml`. It holds only what Croissant cannot say:
 
-Every check is objective and scriptable; PR review never involves judgment
-calls, so admission never becomes a governance fight.
+```yaml
+name: bioconice            # the name used in SQL
+repository: https://github.com/seandavi/bioc-on-ice
+croissant: https://bioconice.cancerdatasci.org/data/latest/croissant.json
+duckdb: https://data.bioconice.cancerdatasci.org/latest/bioconice.duckdb   # optional
+archive: https://huggingface.co/datasets/seandavis/bioconice
+contact: seandavi
+```
 
-### 3.2 Everything else — observed, never required
+An entry is accepted when its Croissant file loads, one table can be read without an
+account, and licence and contact are present. Other gaps are reported and do not block it.
 
-The crawler measures; the registry publishes. Low scores never block listing
-and never trigger removal. A badly-documented lake stays listed and *visibly*
-badly-documented — honest to users, and a free, specific to-do list for its
-operator. Improvement is self-serve; the registry never nags.
+## 4. Generated files
 
-## 4. The deterministic crawler
+A scheduled CI job reads every entry and writes:
 
-Metadata-only, bounded by construction: schemas, snapshot summaries, table
-properties, and at most a tiny sample read per lake to prove the vended-read
-path. Never `COUNT(*)`; row counts come from snapshot summaries. Write budget:
-zero — the crawler holds no write credential of any kind.
+- **`catalog.parquet`**: one row per product, table and column, with type, description and
+  prefix
+- **`prefixes.json`**: each prefix, and the columns that hold it
+- **`attach.sql`**: makes every product available in DuckDB under its own name. It attaches
+  the product's DuckDB file, or builds views over its Parquet if there is none.
+- **`report.md`**: gaps against the contract, and what changed since the last run
 
-Per lake it emits `reports/<name>/report.json` (diffable, schema-versioned)
-and a rendered `report.md`:
+After `attach.sql`, tables are addressed as `product.schema.table`.
 
-- table inventory: namespace, name, row count, file count, size
-- schema legibility: column-doc coverage %, table comments present
-- **key surface**: identifier namespaces observed — from CURIE-prefix table
-  properties where present (e.g. `bioc.column.*.prefix`), name heuristics
-  (`*_id`, `taxon_id`, …) otherwise; verified against the entry's declared `keys`
-- snapshot recency per table (staleness signal)
-- versioning-model heuristic vs. declared `versioning`
-- CORS observed vs. declared
-- conformance-floor re-verification
+## 5. Editions
 
-Cadence: weekly via CI schedule, plus on every admission PR. Report diffs are
-committed, so drift is visible history, not a dashboard that forgets. Entry
-status derived mechanically: `active` | `stale` (data unchanged > N months —
-informational) | `unreachable since <date>`. Removal policy: prolonged
-unreachability or license violation only, via PR with the crawler evidence.
+One file per edition, `editions/YYYY-MM.yaml`. For each product it gives the release, the
+permanent copy's URL and tag, and the sha256 of every file used by the edition's tests. A
+published edition never changes.
 
-From all reports, CI regenerates the **discoverability index**:
-`index/keys.json` — the inverted map *identifier namespace → lakes speaking
-it*. "Show me every lake with `ncbitaxon` keys" is the query a stranger
-actually has; no per-lake README answers it.
+An edition is published when:
 
-## 5. The agentic layer
+1. every pinned file is present and matches its hash;
+2. every example query runs on the pinned releases;
+3. each tested join reports how many identifiers matched, and none has fallen below its
+   recorded floor.
 
-Consumes crawler facts; never generates them. Jobs, in value order:
+Hugging Face limits anonymous requests, so clients should download an edition's tables and
+query them locally.
 
-1. **Narrative summaries** per lake ("covers curated microbial signatures;
-   joins to gene-centric lakes via NCBI Taxonomy ids"), regenerated when the
-   underlying report materially changes, committed alongside it.
-2. **Cross-lake join suggestions**: given the key index, propose concrete
-   join templates between lake pairs ("bioc-on-ice ↔ X via `ncbigene`"),
-   which feed §6.
-3. **Diff triage**: read the weekly report diff, flag anomalies worth a human
-   look (schema breaks, mass row-count drops, staleness transitions) as issues.
-4. **Admission review assistance**: a first-pass review comment on admission
-   PRs — floor results plus observations — with the human merge decision
-   unchanged.
+## 6. Order of work
 
-## 6. Query construction
+1. **Contract:** bring HTAN and CDA onto Croissant 1.1, and declare prefixes in every
+   product.
+2. **Catalog:** entries for the five products and the four generated files.
+3. **First cross-product question:** one that no single product can answer, joining HTAN
+   and CDA.
+4. **First edition:** the releases that answer it, with that query as a test.
+5. **Later, if wanted:** a read-only MCP server and a small site over the same files.
 
-The second product, layered on the same files. Canonical facts →
-dialect-correct artifacts:
+## 7. Out of scope
 
-- **Attach snippets**, generated from each entry: DuckDB `ATTACH` (with
-  `AUTHORIZATION_TYPE 'none'` for anonymous lakes), PyIceberg `load_catalog`,
-  Spark conf, Trino properties. Deterministic templating — no model needed.
-- **Query transpilation with sqlglot**: canonical queries (per-lake examples,
-  cross-lake join templates from §5.2) are stored once in a canonical dialect
-  and emitted per engine via sqlglot — the tool's actual sweet spot, unlike
-  intra-pipeline SQL where it earns nothing. Round-trip parse also serves as
-  CI lint for stored example queries.
-- **Cross-lake scaffolding**: given two lakes + a shared key namespace from
-  the index, emit the attach-both-plus-join skeleton in the user's dialect.
+Hosting data, extraction and cleaning, server-side queries, a merged schema, writing to
+products, and Iceberg catalogs or gateways. Publishing code and the manifest schema stay in
+[`cdsci-publish`](https://github.com/seandavi/cdsci-lake/tree/main/packages/cdsci-publish).
 
-## 7. Infrastructure phases
+## 8. Open questions
 
-Ship in order; each phase is useful without the next. Everything through P2
-runs on CI + static hosting — no servers to operate.
-
-- **P0 — files + CI** (this spec's core): registry entries, crawler on
-  schedule and on PRs, reports, key index, attach-snippet generation.
-- **P1 — static site + JSON "API"**: a generated site over the reports and
-  index; the JSON files themselves *are* the read API (stable paths,
-  versioned schema). Discoverability for humans and scripts without a server.
-- **P2 — MCP server**: the discovery-and-query surface for LLM clients.
-  Tools: `list_lakes`, `lake_report`, `find_lakes_by_key`, `attach_snippet`,
-  `construct_query` (sqlglot-backed, dialect parameter). Reads only the
-  published static files, so it can run anywhere, stateless. This is where
-  "chat interface" mostly falls out for free: any MCP-capable client becomes
-  the chat interface.
-- **P3 — hosted chat** (only if demand shows): a thin web client over P2 plus
-  DuckDB-WASM execution against CORS-enabled lakes — the browser demo from
-  bioc-on-ice#59, generalized.
-
-## 8. Governance
-
-- Admission: PR + CI floor + human merge. Dispute and removal: issue + PR,
-  with crawler evidence; availability expectations are per-entry (a down lake
-  fails only its own queries; contact is recorded so it is debuggable).
-- This spec is versioned; report schema changes bump `report_schema_version`
-  and keep old reports readable.
-- Writers' operational notes live in reports too where observable (e.g. R2
-  Data Catalog per-table commit and catalog-wide write rate limits) — reader
-  experience is the registry's concern, but writer surprises documented once
-  save every member lake a debugging day.
-
-## 9. Out of scope
-
-Returns only if the destination is redrawn: server-side federated query
-engines or cross-lake pushdown; write federation; catalog proxying (that is a
-gateway's job — e.g. icegate — and a proxied lake lists like any other);
-central data hosting; any stateful service the registry must operate.
-
-## 10. Milestones
-
-1. `registry/bioc-on-ice.yaml` + crawler MVP producing its report and passing
-   the floor — the registry's first member is its own reference
-   implementation. (Its conformance record already exists: bioc-on-ice#59.)
-2. Second lake listed (a second self-operated catalog may stand in until a
-   real partner exists) + the key index + cross-lake join demo from stock
-   DuckDB.
-3. Weekly recheck live; first diff-triage issue filed by the agent.
-4. MCP prototype answering "which lakes speak ncbitaxon?" and emitting a
-   working cross-lake query.
+- Should outside products be listed, and when? See
+  [issue #1](https://github.com/seandavi/iceberg-registry/issues/1).
+- How often should editions come out? The products release daily to monthly, or only when
+  the upstream source does.
+- Where are the generated files served?
